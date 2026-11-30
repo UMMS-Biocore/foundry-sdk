@@ -476,16 +476,19 @@ def test_an_explicit_key_taken_by_an_earlier_automatic_node_is_refused(builder):
 
 
 @pytest.mark.parametrize("bad", ["", "g-", "g-x", "g-01", "g--1", "G-1", "x-1", "g-1-2", " g-1", "g-1 ", "g-1\n", "g-1234567890", 5])
-def test_a_malformed_key_is_refused_by_every_add_and_by_reserve_keys(builder, bad):
+def test_a_malformed_key_is_refused_by_every_add_and_by_reserve_keys(builder, modular, bad):
     for add in (lambda: builder.add_process(3017, key=bad), lambda: builder.add_input("a", key=bad),
-                lambda: builder.add_output("o", key=bad), lambda: builder.reserve_keys([bad])):
+                lambda: builder.add_output("o", key=bad), lambda: builder.reserve_keys([bad]),
+                lambda: modular.add_module(1777, key=bad)):
         with pytest.raises(PipelineGraphError, match=r"not of the form g-N"):
             add()
     assert builder.nodes == {}
+    assert modular.nodes == {}
 
 
 def test_a_module_can_take_its_own_key(modular):
     assert modular.add_module(1777, key="g-4") == "g-4"
+    assert modular.nodes["g-4"]["param"] == "p1777"
 
 
 FULL_OUTPUT = {"pubWeb": "html", "pubWebApp": {"app": ["2"], "extension": "html", "launchRunCheck": "false",
@@ -548,6 +551,67 @@ def test_publish_and_pub_web_that_differ_are_refused_and_add_nothing(builder):
     with pytest.raises(PipelineGraphError, match=r"differ.*'rdata'.*'html'|differ.*'html'.*'rdata'"):
         builder.add_output("a", publish="rdata", settings={"pubWeb": "html"})
     assert builder.nodes == {}
+
+
+@pytest.mark.parametrize("publish", [True, 5, ["html"]])
+def test_a_publish_that_is_not_a_string_is_refused_and_adds_nothing(builder, publish):
+    with pytest.raises(PipelineGraphError, match=r"setting 'pubWeb' must be a string"):
+        builder.add_output("a", publish=publish)
+    given = {"pubDmeta": {}}
+    with pytest.raises(PipelineGraphError, match=r"setting 'pubWeb' must be a string"):
+        builder.add_output("b", publish=publish, settings=given)
+    assert given == {"pubDmeta": {}}
+    with pytest.raises(PipelineGraphError, match=r"publish and settings pubWeb differ"):
+        builder.add_output("c", publish=publish, settings={"pubWeb": "html"})
+    assert builder.nodes == {}
+
+
+def test_an_empty_pub_web_and_a_given_publish_differ_and_add_nothing(builder):
+    with pytest.raises(PipelineGraphError, match=r"publish and settings pubWeb differ"):
+        builder.add_output("a", publish="html", settings={"pubWeb": ""})
+    assert builder.nodes == {}
+
+
+def _saved_node(param):
+    return {"nodeName": "n", "xCoordinate": 0, "yCoordinate": 100, "param": param, "nodeSettings": {}}
+
+
+def test_a_builder_from_saved_nodes_takes_explicit_and_reserved_keys_together():
+    b = PipelineBuilder(lambda pid: PROCESSES[pid], nodes={"g-2": _saved_node("inPro")})
+    b.reserve_keys(["g-50"])
+    assert b.add_input("i", key="g-7") == "g-7"
+    assert b.add_output("o", key="g-50") == "g-50"
+    assert b.add_process(3017) == "g-51"
+    assert set(b.nodes) == {"g-2", "g-7", "g-50", "g-51"}
+
+
+def test_a_refused_reserve_keys_reserves_nothing(builder):
+    with pytest.raises(PipelineGraphError, match=r"not of the form g-N"):
+        builder.reserve_keys(["g-50", "bad"])
+    assert builder.add_input("a") == "g-1"
+
+
+def test_extension_null_and_a_setting_name_that_is_not_a_string_are_refused():
+    with pytest.raises(PipelineGraphError, match=r"g-1: .*extension"):
+        validate_node_settings({"pubWebApp": {"app": [], "extension": None}}, "g-1")
+    with pytest.raises(PipelineGraphError, match=r"g-1: .*not a node setting"):
+        validate_node_settings({1: "x"}, "g-1")
+    with pytest.raises(PipelineGraphError, match=r"g-1: .*not a node setting"):
+        validate_node_settings({"pubWebApp": {"app": [], 1: "x"}}, "g-1")
+
+
+BAD_APP_SETTINGS = {"pubWebApp": {"app": [], "launchRunParam": ""}}
+
+
+def test_add_process_add_module_and_add_output_refuse_an_invalid_setting_and_add_no_node(builder, modular):
+    with pytest.raises(PipelineGraphError, match=r"launchRunParam"):
+        builder.add_process(3017, settings=BAD_APP_SETTINGS)
+    with pytest.raises(PipelineGraphError, match=r"launchRunParam"):
+        builder.add_output("o", settings=BAD_APP_SETTINGS)
+    with pytest.raises(PipelineGraphError, match=r"launchRunParam"):
+        modular.add_module(1777, settings=BAD_APP_SETTINGS)
+    assert builder.nodes == {}
+    assert modular.nodes == {}
 
 
 VALID = [FULL_INPUT, FULL_OUTPUT, {}, {"pubWebApp": {"app": []}}, {"pubDmeta": {}}, {"pubWebApp": {"app": ["1"], "launchRunParam": None}},

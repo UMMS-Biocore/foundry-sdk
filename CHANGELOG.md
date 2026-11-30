@@ -6,7 +6,8 @@
 - **Node keys and settings on the pipeline builder**
   - `add_process`, `add_module`, `add_input` and `add_output` take two new
     trailing arguments, `key` and `settings`. `key` is a node key of the form
-    `g-N` (N a whole number without leading zeros), so a node you rebuild can
+    `g-N` (N a whole number without leading zeros, at most nine digits), so a
+    node you rebuild can
     keep the number it was saved with. A key that is already used by another
     node, or not of that form, is refused.
   - `settings` is the node's settings object, stored as given. It is checked
@@ -14,13 +15,16 @@
     value of the wrong type raises `PipelineGraphError` at the call that adds
     the node.
   - `validate_node_settings(settings, node)` is the same check, for callers
-    that hold settings outside a builder.
+    that hold settings outside a builder. Import it from `viafoundry.pipelines`.
+    `node` is only a label for the error messages.
   - `PipelineBuilder.reserve_keys(keys)` keeps automatic numbers clear of
     `g-N` keys you will add later. A node added without a key takes one more
     than the highest number among the builder's nodes and the reserved keys.
   - `add_output(publish=...)` is shorthand for `settings["pubWeb"]`. Giving
-    both with different values is refused.
-  - `NODE_KEY` is the pattern a node key must match.
+    both with different values is refused, and so is a `publish` that is not
+    a string. `None` and `""` mean `publish` was not given.
+  - `NODE_KEY` is the pattern node keys follow. Check a whole key with
+    `NODE_KEY.fullmatch(key)`, because `match` accepts a trailing newline.
 
 ## 1.4.1
 

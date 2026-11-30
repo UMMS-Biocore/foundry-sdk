@@ -103,7 +103,7 @@ def validate_node_settings(settings: Dict, node: str = "this node") -> None:
 def _validate_pub_web_app(value, node: str) -> None:
     app = value.get("app") if isinstance(value, dict) else None
     if not isinstance(app, list) or not all(isinstance(a, str) and a for a in app):
-        raise PipelineGraphError(f'{node}: pubWebApp needs an "app" list of strings.')
+        raise PipelineGraphError(f'{node}: pubWebApp needs an "app" list of non-empty strings.')
     for name, item in value.items():
         if name == "app":
             continue
@@ -293,7 +293,7 @@ class PipelineBuilder:
                     key: Optional[str] = None, settings: Optional[Dict] = None) -> str:
         """Add a process node and return its key (g-N). ``key`` picks the key instead of the next free number."""
         if key is not None:
-            self._check_key(key)
+            self._check_key(key)  # refuse a bad key before the server read below
         process = self.process(process_id)
         return self._add(name or process.get("name") or str(process_id), str(process_id), settings, x, y, column=1, key=key)
 
@@ -372,7 +372,7 @@ class PipelineBuilder:
         ``key`` picks the key instead of the next free number.
         """
         if key is not None:
-            self._check_key(key)
+            self._check_key(key)  # refuse a bad key before the server reads below
         pipeline_id = int(pipeline_id)
         self._check_nesting(pipeline_id)
         self.module_ports(pipeline_id)
@@ -388,10 +388,11 @@ class PipelineBuilder:
                    key: Optional[str] = None, settings: Optional[Dict] = None) -> str:
         """Add a pipeline output. ``publish`` (html, rdata, ...) shows it as a report of that type.
 
-        ``publish`` is shorthand for ``settings["pubWeb"]``. Only a non-empty string counts. Both given and
-        different is refused. ``settings`` is not changed.
+        ``publish`` is shorthand for ``settings["pubWeb"]``. ``None`` and ``""`` mean not given. Any other value
+        is merged, so one that is not a string is refused. Both given and different is refused.
+        ``settings`` is not changed.
         """
-        if isinstance(publish, str) and publish:
+        if publish:
             if settings is None:
                 settings = {"pubWeb": publish}
             elif isinstance(settings, dict) and "pubWeb" not in settings:

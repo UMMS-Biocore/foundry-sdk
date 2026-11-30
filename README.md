@@ -1088,6 +1088,7 @@ b.reserve_keys(["g-4", "g-9"])                 # numbers you will add later
 step = b.add_process(3017, name="check_step", key="g-4")
 label = b.add_input("inputParam", key="g-9",   # run page options: a yes/no dropdown whose wrench opens "check_step"
                     settings={"defVal": "yes", "dropDown": "yes,no", "showSett": "check_step"})
+                                               # the linked process (check_step) needs run page options of its own
 report = b.add_output("outputParam", settings={"pubWeb": "html"})   # takes g-10
 ```
 

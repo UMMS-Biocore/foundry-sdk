@@ -1078,6 +1078,21 @@ b.connect(module, b.add_output("Report", publish="html"), output="HTML_Report")
 A module that holds the pipeline being built (`pipelines.builder(id)`) is refused, and
 modules nest at most five deep.
 
+To rebuild a graph and keep the number and settings a node was saved with, pass `key=` and
+`settings=`. Settings are checked against what the save accepts, and an unknown name or a
+value of the wrong type raises `PipelineGraphError`:
+
+```python
+b = pipelines.builder()
+b.reserve_keys(["g-4", "g-9"])                 # numbers you will add later
+step = b.add_process(3017, key="g-4", settings={"showSett": "check"})
+label = b.add_input("inputParam", key="g-9")
+report = b.add_output("outputParam", settings={"pubWeb": "html"})   # takes g-10
+```
+
+`reserve_keys` keeps automatic numbers clear of keys the caller will add, so a node added
+without a key never takes one of them.
+
 ### Release a version
 
 1. First get a new version

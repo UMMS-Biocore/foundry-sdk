@@ -26,11 +26,14 @@ are separate from process menu groups.
 """
 import json
 import re
-from typing import Callable, Dict, List, Optional, Tuple, Union
+from typing import Callable, Dict, Iterable, List, Optional, Tuple, Union
 
 INPUT_NODE = "inPro"
 OUTPUT_NODE = "outPro"
 MAX_MODULE_DEPTH = 5
+
+# A node key as the editor writes it. Check with fullmatch: "$" also matches before a trailing newline.
+NODE_KEY = re.compile(r"^g-(0|[1-9][0-9]{0,8})$")
 
 _MODULE_PARAM = re.compile(r"^p(\d+)$")
 
@@ -196,9 +199,21 @@ class PipelineBuilder:
         self._module_ports: Dict[int, Dict[str, List[Dict]]] = {}
         self.nodes: Dict[str, Dict] = dict(nodes or {})
         self.edges: List[str] = list(edges or [])
+        self._reserved: set = set()
+
+    @staticmethod
+    def _check_key(key) -> str:
+        if not isinstance(key, str) or not NODE_KEY.fullmatch(key):
+            raise PipelineGraphError(f"Node key {key!r} is not of the form g-N (N a whole number without leading zeros).")
+        return key
+
+    def reserve_keys(self, keys: Iterable[str]) -> None:
+        """Keep these g-N numbers out of reach of automatic keys. Can be called again to add more."""
+        checked = [self._check_key(k) for k in keys]
+        self._reserved.update(checked)
 
     def _next_key(self) -> str:
-        numbers = [int(k.split("-")[1]) for k in self.nodes]
+        numbers = [int(k.split("-")[1]) for k in list(self.nodes) + list(self._reserved)]
         return f"g-{max(numbers) + 1 if numbers else 1}"
 
     def _place(self, x, y, column: int) -> Tuple[float, float]:
@@ -207,8 +222,16 @@ class PipelineBuilder:
         same = sum(1 for n in self.nodes.values() if round(n["xCoordinate"]) == column * self.COLUMN)
         return column * self.COLUMN, 100 + same * self.ROW
 
-    def _add(self, name: str, param: str, settings: Dict, x, y, column: int) -> str:
-        key = self._next_key()
+    def _add(self, name: str, param: str, settings: Dict, x, y, column: int, key: Optional[str] = None) -> str:
+        if key is None:
+            key = self._next_key()
+        else:
+            self._check_key(key)
+            if key in self.nodes:
+                raise PipelineGraphError(
+                    f"Node key {key} is already used by another node. A node added without a key takes the next free number; "
+                    "call reserve_keys first, or add the nodes that carry keys first."
+                )
         x, y = self._place(x, y, column)
         self.nodes[key] = {"nodeName": name, "xCoordinate": x, "yCoordinate": y, "param": param, "nodeSettings": settings}
         return key
@@ -219,10 +242,13 @@ class PipelineBuilder:
             self._processes[key] = self._get_process(int(process_id))
         return self._processes[key]
 
-    def add_process(self, process_id: Union[int, str], x: Optional[float] = None, y: Optional[float] = None, name: Optional[str] = None) -> str:
-        """Add a process node and return its key (g-N)."""
+    def add_process(self, process_id: Union[int, str], x: Optional[float] = None, y: Optional[float] = None, name: Optional[str] = None,
+                    key: Optional[str] = None, settings: Optional[Dict] = None) -> str:
+        """Add a process node and return its key (g-N). ``key`` picks the key instead of the next free number."""
+        if key is not None:
+            self._check_key(key)
         process = self.process(process_id)
-        return self._add(name or process.get("name") or str(process_id), str(process_id), {}, x, y, column=1)
+        return self._add(name or process.get("name") or str(process_id), str(process_id), {}, x, y, column=1, key=key)
 
     def pipeline(self, pipeline_id: Union[int, str]) -> Dict:
         """A module pipeline as get_pipeline returns it, read once."""
@@ -290,26 +316,32 @@ class PipelineBuilder:
             if inner is not None:
                 self._check_nesting(inner, chain + (pipeline_id,))
 
-    def add_module(self, pipeline_id: Union[int, str], x: Optional[float] = None, y: Optional[float] = None, name: Optional[str] = None) -> str:
+    def add_module(self, pipeline_id: Union[int, str], x: Optional[float] = None, y: Optional[float] = None, name: Optional[str] = None,
+                   key: Optional[str] = None, settings: Optional[Dict] = None) -> str:
         """Add another pipeline as a module node and return its node key (g-N).
 
         Reads the module pipeline and every module inside it, and refuses one that
         holds the pipeline being built or nests more than MAX_MODULE_DEPTH deep.
+        ``key`` picks the key instead of the next free number.
         """
+        if key is not None:
+            self._check_key(key)
         pipeline_id = int(pipeline_id)
         self._check_nesting(pipeline_id)
         self.module_ports(pipeline_id)
         module = self.pipeline(pipeline_id)
-        return self._add(name or module.get("name") or f"p{pipeline_id}", f"p{pipeline_id}", {}, x, y, column=1)
+        return self._add(name or module.get("name") or f"p{pipeline_id}", f"p{pipeline_id}", {}, x, y, column=1, key=key)
 
-    def add_input(self, name: str, x: Optional[float] = None, y: Optional[float] = None) -> str:
+    def add_input(self, name: str, x: Optional[float] = None, y: Optional[float] = None,
+                  key: Optional[str] = None, settings: Optional[Dict] = None) -> str:
         """Add a pipeline input. Its name is the field label on the run page."""
-        return self._add(name, INPUT_NODE, {}, x, y, column=0)
+        return self._add(name, INPUT_NODE, {}, x, y, column=0, key=key)
 
-    def add_output(self, name: str, publish: Optional[str] = None, x: Optional[float] = None, y: Optional[float] = None) -> str:
+    def add_output(self, name: str, publish: Optional[str] = None, x: Optional[float] = None, y: Optional[float] = None,
+                   key: Optional[str] = None, settings: Optional[Dict] = None) -> str:
         """Add a pipeline output. ``publish`` (html, rdata, ...) shows it as a report of that type."""
-        settings = {"pubWeb": publish} if publish else {}
-        return self._add(name, OUTPUT_NODE, settings, x, y, column=2)
+        published = {"pubWeb": publish} if publish else {}
+        return self._add(name, OUTPUT_NODE, published, x, y, column=2, key=key)
 
     def _node(self, key: str) -> Dict:
         if key not in self.nodes:

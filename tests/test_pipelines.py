@@ -422,3 +422,65 @@ def test_pipelines_builder_reads_modules_and_knows_its_own_id():
     assert Pipelines(client).builder().add_module(1777) == "g-1"
     with pytest.raises(PipelineGraphError, match="pipeline 1777"):
         Pipelines(client).builder(1777).add_module(1800)
+
+
+def test_explicit_key_is_used_and_later_numbers_follow(builder):
+    assert builder.add_input("a", key="g-7") == "g-7"
+    assert builder.add_process(3017) == "g-8"
+    assert builder.nodes["g-7"]["param"] == "inPro"
+
+
+def test_key_zero_is_allowed(builder):
+    assert builder.add_input("a", key="g-0") == "g-0"
+    assert builder.add_input("b") == "g-1"
+
+
+def test_reserved_numbers_are_never_taken_by_automatic_keys_in_any_order(builder):
+    builder.reserve_keys(["g-2", "g-5"])
+    assert builder.add_process(3017) == "g-6"          # above every reserved number
+    assert builder.add_input("x", key="g-2") == "g-2"  # a reserved key can still be added
+    assert builder.add_output("o", key="g-5") == "g-5"
+    assert builder.add_input("y") == "g-7"
+    assert set(builder.nodes) == {"g-6", "g-2", "g-5", "g-7"}
+
+
+def test_reserve_keys_can_be_called_again(builder):
+    builder.reserve_keys(["g-3"])
+    builder.reserve_keys(["g-9"])
+    assert builder.add_input("a") == "g-10"
+
+
+def test_no_keys_still_numbers_from_one_as_before(builder):
+    assert builder.add_input("a") == "g-1" and builder.add_input("b") == "g-2"
+
+
+def test_positional_calls_still_work(builder):
+    key = builder.add_output("o", "html", 10.0, 20.0)
+    assert builder.nodes[key]["nodeSettings"] == {"pubWeb": "html"}
+    assert (builder.nodes[key]["xCoordinate"], builder.nodes[key]["yCoordinate"]) == (10.0, 20.0)
+
+
+def test_a_duplicate_key_is_refused_and_adds_nothing(builder):
+    builder.add_input("a", key="g-3")
+    with pytest.raises(PipelineGraphError, match=r"g-3 is already used"):
+        builder.add_input("b", key="g-3")
+    assert list(builder.nodes) == ["g-3"]
+
+
+def test_an_explicit_key_taken_by_an_earlier_automatic_node_is_refused(builder):
+    assert builder.add_process(3017) == "g-1"
+    with pytest.raises(PipelineGraphError, match=r"reserve_keys"):
+        builder.add_input("a", key="g-1")
+
+
+@pytest.mark.parametrize("bad", ["", "g-", "g-x", "g-01", "g--1", "G-1", "x-1", "g-1-2", " g-1", "g-1 ", "g-1\n", "g-1234567890", 5])
+def test_a_malformed_key_is_refused_by_every_add_and_by_reserve_keys(builder, bad):
+    for add in (lambda: builder.add_process(3017, key=bad), lambda: builder.add_input("a", key=bad),
+                lambda: builder.add_output("o", key=bad), lambda: builder.reserve_keys([bad])):
+        with pytest.raises(PipelineGraphError, match=r"not of the form g-N"):
+            add()
+    assert builder.nodes == {}
+
+
+def test_a_module_can_take_its_own_key(modular):
+    assert modular.add_module(1777, key="g-4") == "g-4"

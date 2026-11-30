@@ -388,9 +388,9 @@ class PipelineBuilder:
                    key: Optional[str] = None, settings: Optional[Dict] = None) -> str:
         """Add a pipeline output. ``publish`` (html, rdata, ...) shows it as a report of that type.
 
-        ``publish`` is shorthand for ``settings["pubWeb"]``. ``None`` and ``""`` mean not given. Any other value
-        is merged, so one that is not a string is refused. Both given and different is refused.
-        ``settings`` is not changed.
+        ``publish`` is shorthand for ``settings["pubWeb"]``. Any falsy value (``None``, ``""``, ``0``, ``False``
+        or an empty list or dict) means not given. Any other value that is not a string is refused, and so is
+        a ``publish`` that differs from a given ``pubWeb``. ``settings`` is not changed.
         """
         if publish:
             if settings is None:

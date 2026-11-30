@@ -7,9 +7,8 @@
   - `add_process`, `add_module`, `add_input` and `add_output` take two new
     trailing arguments, `key` and `settings`. `key` is a node key of the form
     `g-N` (N a whole number without leading zeros, at most nine digits), so a
-    node you rebuild can
-    keep the number it was saved with. A key that is already used by another
-    node, or not of that form, is refused.
+    node you rebuild can keep the number it was saved with. A key that is
+    already used by another node, or not of that form, is refused.
   - `settings` is the node's settings object, stored as given. It is checked
     against what the pipeline save accepts, so an unknown setting name or a
     value of the wrong type raises `PipelineGraphError` at the call that adds
@@ -21,8 +20,9 @@
     `g-N` keys you will add later. A node added without a key takes one more
     than the highest number among the builder's nodes and the reserved keys.
   - `add_output(publish=...)` is shorthand for `settings["pubWeb"]`. Giving
-    both with different values is refused, and so is a `publish` that is not
-    a string. `None` and `""` mean `publish` was not given.
+    both with different values is refused. Any falsy `publish` (`None`, `""`,
+    `0`, `False` or an empty list or dict) means it was not given. Any other
+    value that is not a string is refused.
   - `NODE_KEY` is the pattern node keys follow. Check a whole key with
     `NODE_KEY.fullmatch(key)`, because `match` accepts a trailing newline.
 

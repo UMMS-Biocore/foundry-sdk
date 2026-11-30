@@ -1,3 +1,4 @@
+import copy
 import json
 from unittest.mock import Mock
 
@@ -10,6 +11,7 @@ from viafoundry.pipelines import (
     Pipelines,
     parse_edge,
     parse_nodes,
+    validate_node_settings,
 )
 
 
@@ -422,3 +424,217 @@ def test_pipelines_builder_reads_modules_and_knows_its_own_id():
     assert Pipelines(client).builder().add_module(1777) == "g-1"
     with pytest.raises(PipelineGraphError, match="pipeline 1777"):
         Pipelines(client).builder(1777).add_module(1800)
+
+
+def test_explicit_key_is_used_and_later_numbers_follow(builder):
+    assert builder.add_input("a", key="g-7") == "g-7"
+    assert builder.add_process(3017) == "g-8"
+    assert builder.nodes["g-7"]["param"] == "inPro"
+
+
+def test_key_zero_is_allowed(builder):
+    assert builder.add_input("a", key="g-0") == "g-0"
+    assert builder.add_input("b") == "g-1"
+
+
+def test_reserved_numbers_are_never_taken_by_automatic_keys_in_any_order(builder):
+    builder.reserve_keys(["g-2", "g-5"])
+    assert builder.add_process(3017) == "g-6"          # above every reserved number
+    assert builder.add_input("x", key="g-2") == "g-2"  # a reserved key can still be added
+    assert builder.add_output("o", key="g-5") == "g-5"
+    assert builder.add_input("y") == "g-7"
+    assert set(builder.nodes) == {"g-6", "g-2", "g-5", "g-7"}
+
+
+def test_reserve_keys_can_be_called_again(builder):
+    builder.reserve_keys(["g-3"])
+    builder.reserve_keys(["g-9"])
+    assert builder.add_input("a") == "g-10"
+
+
+def test_no_keys_still_numbers_from_one_as_before(builder):
+    assert builder.add_input("a") == "g-1" and builder.add_input("b") == "g-2"
+
+
+def test_positional_calls_still_work(builder):
+    key = builder.add_output("o", "html", 10.0, 20.0)
+    assert builder.nodes[key]["nodeSettings"] == {"pubWeb": "html"}
+    assert (builder.nodes[key]["xCoordinate"], builder.nodes[key]["yCoordinate"]) == (10.0, 20.0)
+
+
+def test_a_duplicate_key_is_refused_and_adds_nothing(builder):
+    builder.add_input("a", key="g-3")
+    with pytest.raises(PipelineGraphError, match=r"g-3 is already used"):
+        builder.add_input("b", key="g-3")
+    assert list(builder.nodes) == ["g-3"]
+
+
+def test_an_explicit_key_taken_by_an_earlier_automatic_node_is_refused(builder):
+    assert builder.add_process(3017) == "g-1"
+    with pytest.raises(PipelineGraphError, match=r"reserve_keys"):
+        builder.add_input("a", key="g-1")
+
+
+@pytest.mark.parametrize("bad", ["", "g-", "g-x", "g-01", "g--1", "G-1", "x-1", "g-1-2", " g-1", "g-1 ", "g-1\n", "g-1234567890", 5])
+def test_a_malformed_key_is_refused_by_every_add_and_by_reserve_keys(builder, modular, bad):
+    for add in (lambda: builder.add_process(3017, key=bad), lambda: builder.add_input("a", key=bad),
+                lambda: builder.add_output("o", key=bad), lambda: builder.reserve_keys([bad]),
+                lambda: modular.add_module(1777, key=bad)):
+        with pytest.raises(PipelineGraphError, match=r"not of the form g-N"):
+            add()
+    assert builder.nodes == {}
+    assert modular.nodes == {}
+
+
+def test_a_module_can_take_its_own_key(modular):
+    assert modular.add_module(1777, key="g-4") == "g-4"
+    assert modular.nodes["g-4"]["param"] == "p1777"
+
+
+FULL_OUTPUT = {"pubWeb": "html", "pubWebApp": {"app": ["2"], "extension": "html", "launchRunCheck": "false",
+               "launchRunId": "", "launchRunParam": None, "mountAppFile": "false"},
+               "pubDmeta": {"filename": "f.tsv", "feature": "x"}}
+FULL_INPUT = {"defVal": "abc", "dropDown": "a,b", "showSett": "", "inDescOpt": "<b>d</b>", "inLabelOpt": "Label"}
+
+
+@pytest.mark.parametrize("add,settings", [
+    (lambda b, s: b.add_input("a", settings=s), FULL_INPUT),
+    (lambda b, s: b.add_output("o", settings=s), FULL_OUTPUT),
+    (lambda b, s: b.add_process(3017, settings=s), {"pubWebApp": {"app": ["5"]}}),
+])
+def test_settings_are_stored_as_given_and_copied(builder, add, settings):
+    given = copy.deepcopy(settings)
+    key = add(builder, given)
+    if "pubWebApp" in given:
+        given["pubWebApp"]["app"].append("changed")
+    given.clear()
+    assert builder.nodes[key]["nodeSettings"] == settings
+
+
+def test_a_module_takes_settings(modular):
+    key = modular.add_module(1777, settings={"pubWebApp": {"app": ["5"]}})
+    assert modular.nodes[key]["nodeSettings"] == {"pubWebApp": {"app": ["5"]}}
+
+
+def test_no_settings_and_none_both_store_an_empty_object(builder):
+    assert builder.nodes[builder.add_input("a")]["nodeSettings"] == {}
+    assert builder.nodes[builder.add_input("b", settings=None)]["nodeSettings"] == {}
+
+
+def test_show_sett_empty_string_is_kept(builder):
+    key = builder.add_input("a", settings={"showSett": ""})
+    assert builder.nodes[key]["nodeSettings"] == {"showSett": ""}
+
+
+def test_publish_alone_settings_alone_and_agreeing_both_store_pub_web(builder):
+    assert builder.nodes[builder.add_output("a", publish="html")]["nodeSettings"] == {"pubWeb": "html"}
+    assert builder.nodes[builder.add_output("b", settings={"pubWeb": "rdata"})]["nodeSettings"] == {"pubWeb": "rdata"}
+    both = builder.add_output("c", publish="html", settings={"pubWeb": "html", "pubDmeta": {}})
+    assert builder.nodes[both]["nodeSettings"] == {"pubWeb": "html", "pubDmeta": {}}
+    merged = builder.add_output("d", publish="html", settings={"pubDmeta": {}})
+    assert builder.nodes[merged]["nodeSettings"] == {"pubDmeta": {}, "pubWeb": "html"}
+
+
+def test_merging_publish_does_not_change_the_callers_settings(builder):
+    given = {"pubDmeta": {}}
+    builder.add_output("a", publish="html", settings=given)
+    assert given == {"pubDmeta": {}}
+
+
+def test_empty_or_null_publish_is_not_given(builder):
+    for publish in ("", None):
+        key = builder.add_output("a", publish=publish, settings={"pubWeb": "html"})
+        assert builder.nodes[key]["nodeSettings"] == {"pubWeb": "html"}
+
+
+def test_publish_and_pub_web_that_differ_are_refused_and_add_nothing(builder):
+    with pytest.raises(PipelineGraphError, match=r"differ.*'rdata'.*'html'|differ.*'html'.*'rdata'"):
+        builder.add_output("a", publish="rdata", settings={"pubWeb": "html"})
+    assert builder.nodes == {}
+
+
+@pytest.mark.parametrize("publish", [True, 5, ["html"]])
+def test_a_publish_that_is_not_a_string_is_refused_and_adds_nothing(builder, publish):
+    with pytest.raises(PipelineGraphError, match=r"setting 'pubWeb' must be a string"):
+        builder.add_output("a", publish=publish)
+    given = {"pubDmeta": {}}
+    with pytest.raises(PipelineGraphError, match=r"setting 'pubWeb' must be a string"):
+        builder.add_output("b", publish=publish, settings=given)
+    assert given == {"pubDmeta": {}}
+    with pytest.raises(PipelineGraphError, match=r"publish and settings pubWeb differ"):
+        builder.add_output("c", publish=publish, settings={"pubWeb": "html"})
+    assert builder.nodes == {}
+
+
+def test_an_empty_pub_web_and_a_given_publish_differ_and_add_nothing(builder):
+    with pytest.raises(PipelineGraphError, match=r"publish and settings pubWeb differ"):
+        builder.add_output("a", publish="html", settings={"pubWeb": ""})
+    assert builder.nodes == {}
+
+
+def _saved_node(param):
+    return {"nodeName": "n", "xCoordinate": 0, "yCoordinate": 100, "param": param, "nodeSettings": {}}
+
+
+def test_a_builder_from_saved_nodes_takes_explicit_and_reserved_keys_together():
+    b = PipelineBuilder(lambda pid: PROCESSES[pid], nodes={"g-2": _saved_node("inPro")})
+    b.reserve_keys(["g-50"])
+    assert b.add_input("i", key="g-7") == "g-7"
+    assert b.add_output("o", key="g-50") == "g-50"
+    assert b.add_process(3017) == "g-51"
+    assert set(b.nodes) == {"g-2", "g-7", "g-50", "g-51"}
+
+
+def test_a_refused_reserve_keys_reserves_nothing(builder):
+    with pytest.raises(PipelineGraphError, match=r"not of the form g-N"):
+        builder.reserve_keys(["g-50", "bad"])
+    assert builder.add_input("a") == "g-1"
+
+
+def test_extension_null_and_a_setting_name_that_is_not_a_string_are_refused():
+    with pytest.raises(PipelineGraphError, match=r"g-1: .*extension"):
+        validate_node_settings({"pubWebApp": {"app": [], "extension": None}}, "g-1")
+    with pytest.raises(PipelineGraphError, match=r"g-1: .*not a node setting"):
+        validate_node_settings({1: "x"}, "g-1")
+    with pytest.raises(PipelineGraphError, match=r"g-1: .*not a node setting"):
+        validate_node_settings({"pubWebApp": {"app": [], 1: "x"}}, "g-1")
+
+
+BAD_APP_SETTINGS = {"pubWebApp": {"app": [], "launchRunParam": ""}}
+
+
+def test_add_process_add_module_and_add_output_refuse_an_invalid_setting_and_add_no_node(builder, modular):
+    with pytest.raises(PipelineGraphError, match=r"launchRunParam"):
+        builder.add_process(3017, settings=BAD_APP_SETTINGS)
+    with pytest.raises(PipelineGraphError, match=r"launchRunParam"):
+        builder.add_output("o", settings=BAD_APP_SETTINGS)
+    with pytest.raises(PipelineGraphError, match=r"launchRunParam"):
+        modular.add_module(1777, settings=BAD_APP_SETTINGS)
+    assert builder.nodes == {}
+    assert modular.nodes == {}
+
+
+VALID = [FULL_INPUT, FULL_OUTPUT, {}, {"pubWebApp": {"app": []}}, {"pubDmeta": {}}, {"pubWebApp": {"app": ["1"], "launchRunParam": None}},
+         {"defVal": "", "dropDown": "", "inDescOpt": "", "inLabelOpt": "", "pubWeb": ""}]
+
+
+@pytest.mark.parametrize("settings", VALID)
+def test_valid_settings_pass(settings):
+    validate_node_settings(settings, "g-1")
+
+
+INVALID = [({"bogus": 1}, "bogus"), ({"defVal": 5}, "defVal"), ({"showSett": None}, "showSett"), ({"pubWeb": True}, "pubWeb"),
+           ({"pubDmeta": None}, "pubDmeta"), ({"pubDmeta": "x"}, "pubDmeta"), ({"pubWebApp": "x"}, "pubWebApp"),
+           ({"pubWebApp": {}}, "app"), ({"pubWebApp": {"app": "2"}}, "app"), ({"pubWebApp": {"app": [2]}}, "app"),
+           ({"pubWebApp": {"app": [""]}}, "app"), ({"pubWebApp": {"app": [], "launchRunParam": ""}}, "launchRunParam"),
+           ({"pubWebApp": {"app": [], "bogus": 1}}, "bogus"), ({"pubWebApp": {"app": [], "launchRunCheck": False}}, "launchRunCheck"),
+           ([], "object"), ("x", "object"), (True, "object")]
+
+
+@pytest.mark.parametrize("settings,named", INVALID)
+def test_invalid_settings_name_the_node_and_the_setting(builder, settings, named):
+    with pytest.raises(PipelineGraphError, match=rf"g-4: .*{named}"):
+        validate_node_settings(settings, "g-4")
+    with pytest.raises(PipelineGraphError, match=named):
+        builder.add_input("a", key="g-4", settings=settings)
+    assert builder.nodes == {}

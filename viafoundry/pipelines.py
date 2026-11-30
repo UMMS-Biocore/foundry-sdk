@@ -24,6 +24,7 @@ feeds; one output per pipeline output edge, in stored order.
 Process ids and pipeline ids are separate id spaces, and pipeline menu groups
 are separate from process menu groups.
 """
+import copy
 import json
 import re
 from typing import Callable, Dict, Iterable, List, Optional, Tuple, Union
@@ -72,6 +73,48 @@ _SAVE_FIELDS = {
 
 class PipelineGraphError(ValueError):
     """A node or edge the editor would refuse."""
+
+
+# Node settings the save accepts. Strings may be empty, none may be null.
+_STRING_SETTINGS = ("defVal", "dropDown", "showSett", "inDescOpt", "inLabelOpt", "pubWeb")
+_APP_STRING_SETTINGS = ("extension", "launchRunCheck", "launchRunId", "mountAppFile")
+
+
+def validate_node_settings(settings: Dict, node: str = "this node") -> None:
+    """Raise PipelineGraphError unless ``settings`` is one the pipeline save accepts for a node.
+
+    Mirrors the save schema: unknown names are refused, nothing is converted or trimmed.
+    """
+    if not isinstance(settings, dict):
+        raise PipelineGraphError(f"{node}: settings must be an object.")
+    for name, value in settings.items():
+        if name in _STRING_SETTINGS:
+            if not isinstance(value, str):
+                raise PipelineGraphError(f"{node}: setting {name!r} must be a string.")
+        elif name == "pubDmeta":
+            if not isinstance(value, dict):
+                raise PipelineGraphError(f"{node}: setting 'pubDmeta' must be an object.")
+        elif name == "pubWebApp":
+            _validate_pub_web_app(value, node)
+        else:
+            raise PipelineGraphError(f"{node}: setting {name!r} is not a node setting.")
+
+
+def _validate_pub_web_app(value, node: str) -> None:
+    app = value.get("app") if isinstance(value, dict) else None
+    if not isinstance(app, list) or not all(isinstance(a, str) and a for a in app):
+        raise PipelineGraphError(f'{node}: pubWebApp needs an "app" list of strings.')
+    for name, item in value.items():
+        if name == "app":
+            continue
+        if name in _APP_STRING_SETTINGS:
+            if not isinstance(item, str):
+                raise PipelineGraphError(f"{node}: pubWebApp {name!r} must be a string.")
+        elif name == "launchRunParam":
+            if item is not None and (not isinstance(item, str) or not item):
+                raise PipelineGraphError(f"{node}: pubWebApp 'launchRunParam' must be a non-empty string or null.")
+        else:
+            raise PipelineGraphError(f"{node}: pubWebApp setting {name!r} is not a node setting.")
 
 
 def _json_field(value, key: Optional[str] = None):
@@ -222,7 +265,7 @@ class PipelineBuilder:
         same = sum(1 for n in self.nodes.values() if round(n["xCoordinate"]) == column * self.COLUMN)
         return column * self.COLUMN, 100 + same * self.ROW
 
-    def _add(self, name: str, param: str, settings: Dict, x, y, column: int, key: Optional[str] = None) -> str:
+    def _add(self, name: str, param: str, settings: Optional[Dict], x, y, column: int, key: Optional[str] = None) -> str:
         if key is None:
             key = self._next_key()
         else:
@@ -232,8 +275,12 @@ class PipelineBuilder:
                     f"Node key {key} is already used by another node. A node added without a key takes the next free number; "
                     "call reserve_keys first, or add the nodes that carry keys first."
                 )
+        if settings is None:
+            settings = {}
+        validate_node_settings(settings, key)
         x, y = self._place(x, y, column)
-        self.nodes[key] = {"nodeName": name, "xCoordinate": x, "yCoordinate": y, "param": param, "nodeSettings": settings}
+        self.nodes[key] = {"nodeName": name, "xCoordinate": x, "yCoordinate": y, "param": param,
+                           "nodeSettings": copy.deepcopy(settings)}
         return key
 
     def process(self, process_id: Union[int, str]) -> Dict:
@@ -248,7 +295,7 @@ class PipelineBuilder:
         if key is not None:
             self._check_key(key)
         process = self.process(process_id)
-        return self._add(name or process.get("name") or str(process_id), str(process_id), {}, x, y, column=1, key=key)
+        return self._add(name or process.get("name") or str(process_id), str(process_id), settings, x, y, column=1, key=key)
 
     def pipeline(self, pipeline_id: Union[int, str]) -> Dict:
         """A module pipeline as get_pipeline returns it, read once."""
@@ -330,18 +377,30 @@ class PipelineBuilder:
         self._check_nesting(pipeline_id)
         self.module_ports(pipeline_id)
         module = self.pipeline(pipeline_id)
-        return self._add(name or module.get("name") or f"p{pipeline_id}", f"p{pipeline_id}", {}, x, y, column=1, key=key)
+        return self._add(name or module.get("name") or f"p{pipeline_id}", f"p{pipeline_id}", settings, x, y, column=1, key=key)
 
     def add_input(self, name: str, x: Optional[float] = None, y: Optional[float] = None,
                   key: Optional[str] = None, settings: Optional[Dict] = None) -> str:
         """Add a pipeline input. Its name is the field label on the run page."""
-        return self._add(name, INPUT_NODE, {}, x, y, column=0, key=key)
+        return self._add(name, INPUT_NODE, settings, x, y, column=0, key=key)
 
     def add_output(self, name: str, publish: Optional[str] = None, x: Optional[float] = None, y: Optional[float] = None,
                    key: Optional[str] = None, settings: Optional[Dict] = None) -> str:
-        """Add a pipeline output. ``publish`` (html, rdata, ...) shows it as a report of that type."""
-        published = {"pubWeb": publish} if publish else {}
-        return self._add(name, OUTPUT_NODE, published, x, y, column=2, key=key)
+        """Add a pipeline output. ``publish`` (html, rdata, ...) shows it as a report of that type.
+
+        ``publish`` is shorthand for ``settings["pubWeb"]``. Only a non-empty string counts. Both given and
+        different is refused. ``settings`` is not changed.
+        """
+        if isinstance(publish, str) and publish:
+            if settings is None:
+                settings = {"pubWeb": publish}
+            elif isinstance(settings, dict) and "pubWeb" not in settings:
+                settings = {**settings, "pubWeb": publish}
+            elif isinstance(settings, dict) and settings["pubWeb"] != publish:
+                raise PipelineGraphError(
+                    f"{key or 'output'}: publish and settings pubWeb differ ({publish!r} and {settings['pubWeb']!r})."
+                )
+        return self._add(name, OUTPUT_NODE, settings, x, y, column=2, key=key)
 
     def _node(self, key: str) -> Dict:
         if key not in self.nodes:
